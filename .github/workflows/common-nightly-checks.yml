@@ -1,5 +1,5 @@
-name: Integration Tests / light nightly
-run-name: Integration Tests / light nightly — ${{ github.event_name == 'schedule' && 'daily' || format('PR {0}', github.event.pull_request.number || inputs.pr) }}
+name: Integration Tests / common nightly
+run-name: Integration Tests / common nightly — ${{ github.event_name == 'schedule' && 'daily' || format('PR {0}', github.event.pull_request.number || inputs.pr) }}
 
 on:
   # Temporary trigger for validation. Remove before merging.
@@ -19,7 +19,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: light-nightly-${{ github.event.pull_request.number || inputs.pr || 'daily' }}
+  group: common-nightly-${{ github.event.pull_request.number || inputs.pr || 'daily' }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
     uses: ./.github/workflows/build-integration-tests.yml
     with:
       pr: ${{ format('{0}', github.event.pull_request.number || inputs.pr || '') }}
-      artifact: light-nightly-tests
+      artifact: common-nightly-tests
       test-paths: |
         integration_tests/monitoring/
         integration_tests/stdlib/
@@ -36,36 +36,38 @@ jobs:
         integration_tests/common/
         integration_tests/s3/
         integration_tests/gdrive/
+        integration_tests/xpack/
 
   integration:
-    name: light nightly / ${{ matrix.suite }}
+    name: common nightly / ${{ matrix.suite }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.suite == 'common' && 60 || 40 }}
+    timeout-minutes: ${{ (matrix.suite == 'common' || matrix.suite == 'xpack-parsers') && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [monitoring, stdlib, iceberg, airbyte, common, s3, gdrive]
+        suite: [monitoring, stdlib, iceberg, airbyte, common, s3, gdrive, xpack, xpack-models, xpack-parsers]
     env:
-      COMPOSE_FILE: .github/ci/light-nightly/compose.yml
+      COMPOSE_FILE: .github/ci/common-nightly/compose.yml
       SUITE: ${{ matrix.suite }}
     steps:
       # Use the workflow revision's stack even when testing a fork.
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: .github/ci/light-nightly
+          sparse-checkout: .github/ci/common-nightly
           persist-credentials: false
 
       - uses: actions/download-artifact@v7
         with:
-          name: light-nightly-tests
+          name: common-nightly-tests
 
       - name: Run integration tests
         id: tests
         env:
           PATHWAY_LICENSE_KEY: >-
             ${{ needs.build.outputs.trusted == 'true' &&
-                (matrix.suite == 'monitoring' || matrix.suite == 'iceberg' || matrix.suite == 'common') &&
+                (matrix.suite == 'monitoring' || matrix.suite == 'iceberg' ||
+                 matrix.suite == 'common' || matrix.suite == 'xpack') &&
                 secrets.PATHWAY_LICENSE_KEY || '' }}
           GITHUB_PERSONAL_ACCESS_TOKEN: >-
             ${{ needs.build.outputs.trusted == 'true' && matrix.suite == 'common' &&
@@ -92,7 +94,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always() && steps.tests.outputs.skipped != 'true'
         with:
-          name: light-nightly-${{ matrix.suite }}-results
+          name: common-nightly-${{ matrix.suite }}-results
           path: test-results/${{ matrix.suite }}.xml
           if-no-files-found: error
           retention-days: 7

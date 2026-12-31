@@ -1,7 +1,7 @@
 x-tests: &tests
   build: &build
     context: ../../../dist
-    dockerfile: ../.github/ci/light-nightly/Dockerfile
+    dockerfile: ../.github/ci/common-nightly/Dockerfile
     target: core
   volumes:
     - &test-source ../../../integration_tests:/tests/integration_tests:ro
@@ -77,7 +77,7 @@ services:
       timeout: 5s
       retries: 60
 
-  gdrive:
+  gdrive: &drive-tests
     <<: *tests
     networks: [local]
     depends_on:
@@ -90,6 +90,38 @@ services:
       - *test-results
       - drive-ids:/drive-ids:ro
     command: --junitxml=/test-results/gdrive.xml integration_tests/gdrive
+
+  xpack:
+    <<: *tests
+    build:
+      <<: *build
+      target: xpack
+    environment:
+      - PATHWAY_LICENSE_KEY
+    command: >-
+      --junitxml=/test-results/xpack.xml
+      integration_tests/xpack/test_mcp_server.py integration_tests/xpack/test_splitters.py
+
+  xpack-models:
+    <<: *tests
+    build:
+      <<: *build
+      target: xpack-models
+    entrypoint: python -m pytest -v -ra --forked --timeout=900 --integration-light
+    command: >-
+      --junitxml=/test-results/xpack-models.xml
+      integration_tests/xpack/test_embedders.py integration_tests/xpack/test_llms.py
+      -k "sentence_transformer or hf_pipeline"
+
+  xpack-parsers:
+    <<: *drive-tests
+    build:
+      <<: *build
+      target: xpack-parsers
+    # Use Backlot for Drive and the public network for model downloads.
+    networks: [local, default]
+    entrypoint: python -m pytest -v -ra --timeout=1500 --integration-light
+    command: --junitxml=/test-results/xpack-parsers.xml integration_tests/xpack/test_parsers.py
 
   qdrant:
     image: qdrant/qdrant:v1.21.0
