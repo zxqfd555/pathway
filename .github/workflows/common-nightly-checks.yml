@@ -35,6 +35,7 @@ jobs:
         integration_tests/airbyte/
         integration_tests/common/
         integration_tests/s3/
+        integration_tests/wordcount/
         integration_tests/gdrive/
         integration_tests/xpack/
 
@@ -46,7 +47,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [monitoring, stdlib, iceberg, airbyte, common, s3, gdrive, xpack, xpack-models, xpack-parsers]
+        suite:
+          - monitoring
+          - stdlib
+          - iceberg
+          - airbyte
+          - common
+          - s3
+          - wordcount
+          - wordcount-recovery
+          - gdrive
+          - xpack
+          - xpack-models
+          - xpack-parsers
     env:
       COMPOSE_FILE: .github/ci/common-nightly/compose.yml
       SUITE: ${{ matrix.suite }}
@@ -67,7 +80,8 @@ jobs:
           PATHWAY_LICENSE_KEY: >-
             ${{ needs.build.outputs.trusted == 'true' &&
                 (matrix.suite == 'monitoring' || matrix.suite == 'iceberg' ||
-                 matrix.suite == 'common' || matrix.suite == 'xpack') &&
+                 matrix.suite == 'common' || matrix.suite == 'xpack' ||
+                 matrix.suite == 'wordcount' || matrix.suite == 'wordcount-recovery') &&
                 secrets.PATHWAY_LICENSE_KEY || '' }}
           GITHUB_PERSONAL_ACCESS_TOKEN: >-
             ${{ needs.build.outputs.trusted == 'true' && matrix.suite == 'common' &&

@@ -18,6 +18,12 @@ RUN --mount=type=bind,target=/wheels \
 
 WORKDIR /tests
 
+FROM mcr.microsoft.com/azure-storage/azurite:3.35.0 AS azurite
+RUN apk add --no-cache openssl
+
+FROM core AS wordcount
+RUN uv pip install --system --no-cache 'azure-storage-blob>=12,<13'
+
 FROM core AS common
 # The CLI example installs Pathway again with pip in its own virtualenv.
 ENV PIP_ONLY_BINARY=deltalake

@@ -15,6 +15,7 @@ networks:
 
 volumes:
   drive-ids:
+  azurite-cert:
 
 services:
   common:
@@ -58,6 +59,84 @@ services:
       MINIO_S3_ACCESS_KEY: *minio-user
       MINIO_S3_SECRET_ACCESS_KEY: *minio-password
     command: --junitxml=/test-results/s3.xml integration_tests/s3
+
+  azurite:
+    build:
+      <<: *build
+      target: azurite
+    # The Azure persistence backend addresses the account by its HTTPS hostname.
+    networks:
+      local:
+        aliases: [pwwordcount.blob.core.windows.net]
+    volumes:
+      - azurite-cert:/cert
+    environment:
+      AZURITE_ACCOUNTS: "pwwordcount:bG9jYWxvbmx5dGVzdA=="
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+          -subj /CN=pwwordcount.blob.core.windows.net \
+          -addext subjectAltName=DNS:pwwordcount.blob.core.windows.net \
+          -addext basicConstraints=critical,CA:FALSE \
+          -keyout /tmp/key.pem -out /cert/azurite.crt
+        exec azurite-blob --blobHost 0.0.0.0 --blobPort 443 --silent --disableTelemetry \
+          --cert /cert/azurite.crt --key /tmp/key.pem --skipApiVersionCheck
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  wordcount:
+    <<: *tests
+    build: &wordcount-build
+      <<: *build
+      target: wordcount
+    environment:
+      - PATHWAY_LICENSE_KEY
+    # Each engine run uses all four CPUs. Run pytest cases sequentially.
+    entrypoint: python -m pytest -v -ra --durations=15
+    command: >-
+      --junitxml=/test-results/wordcount.xml
+      integration_tests/wordcount/nightly.py::test_new_data
+      integration_tests/wordcount/test_harness.py
+
+  wordcount-recovery:
+    <<: *tests
+    build: *wordcount-build
+    networks: [local, default]
+    depends_on:
+      minio:
+        condition: service_healthy
+      azurite:
+        condition: service_healthy
+    volumes:
+      - *test-source
+      - *test-results
+      - azurite-cert:/usr/local/share/ca-certificates:ro
+      - ./wordcount.py:/tests/wordcount.py:ro
+    environment:
+      PATHWAY_LICENSE_KEY: ${PATHWAY_LICENSE_KEY:-}
+      AWS_ENDPOINT_URL_S3: *minio-url
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_S3_ACCESS_KEY: *minio-user
+      AWS_S3_SECRET_ACCESS_KEY: *minio-password
+      AZURE_BLOB_STORAGE_ACCOUNT: pwwordcount
+      AZURE_BLOB_STORAGE_PASSWORD: bG9jYWxvbmx5dGVzdA==
+      AZURE_BLOB_STORAGE_CONTAINER: wordcount
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        update-ca-certificates
+        python wordcount.py
+        exec python -m pytest -v -ra --durations=15 \
+          --junitxml=/test-results/wordcount-recovery.xml \
+          integration_tests/wordcount/nightly.py::test_recovery \
+          integration_tests/wordcount/test_azure_persistence.py
 
   backlot:
     build: ./gdrive
