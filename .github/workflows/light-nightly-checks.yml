@@ -33,16 +33,18 @@ jobs:
         integration_tests/stdlib/
         integration_tests/iceberg/
         integration_tests/airbyte/
+        integration_tests/common/
+        integration_tests/s3/
 
   integration:
     name: light nightly / ${{ matrix.suite }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.suite == 'common' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [monitoring, stdlib, iceberg, airbyte]
+        suite: [monitoring, stdlib, iceberg, airbyte, common, s3]
     env:
       COMPOSE_FILE: .github/ci/light-nightly/compose.yml
       SUITE: ${{ matrix.suite }}
@@ -62,8 +64,11 @@ jobs:
         env:
           PATHWAY_LICENSE_KEY: >-
             ${{ needs.build.outputs.trusted == 'true' &&
-                (matrix.suite == 'monitoring' || matrix.suite == 'iceberg') &&
+                (matrix.suite == 'monitoring' || matrix.suite == 'iceberg' || matrix.suite == 'common') &&
                 secrets.PATHWAY_LICENSE_KEY || '' }}
+          GITHUB_PERSONAL_ACCESS_TOKEN: >-
+            ${{ needs.build.outputs.trusted == 'true' && matrix.suite == 'common' &&
+                secrets.PATHWAY_LICENSE_KEY && github.token || '' }}
         run: |
           if [[ "$SUITE" == iceberg && -z "$PATHWAY_LICENSE_KEY" ]]; then
             echo "Skipped Iceberg because no Pathway license is available." >> "$GITHUB_STEP_SUMMARY"

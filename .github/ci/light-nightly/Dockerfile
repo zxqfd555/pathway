@@ -16,6 +16,11 @@ RUN --mount=type=bind,target=/wheels \
 
 WORKDIR /tests
 
+FROM core AS common
+# The CLI repository test clones the example and checks the upstream commit count.
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
 FROM core AS iceberg
 # The merge-on-read tests construct manifests using PyIceberg's internal API.
 RUN uv pip install --system --no-cache 'pyiceberg==0.9.1'

@@ -14,6 +14,48 @@ networks:
     internal: true
 
 services:
+  common:
+    <<: *tests
+    build:
+      <<: *build
+      target: common
+    # Include the slow persistence matrix and the external CLI test.
+    entrypoint: python -m pytest -v -ra --dist worksteal -n 4 --timeout=900
+    environment:
+      - PATHWAY_LICENSE_KEY
+      - GITHUB_PERSONAL_ACCESS_TOKEN
+    command: --junitxml=/test-results/common.xml integration_tests/common
+
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: server /data
+    networks: [local]
+    environment:
+      MINIO_ROOT_USER: &minio-user localtest
+      MINIO_ROOT_PASSWORD: &minio-password localonlytest
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  s3:
+    <<: *tests
+    networks: [local]
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      # Both connectors use disposable buckets on this job's MinIO instance.
+      AWS_ENDPOINT_URL_S3: &minio-url http://minio:9000
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_S3_ACCESS_KEY: *minio-user
+      AWS_S3_SECRET_ACCESS_KEY: *minio-password
+      MINIO_S3_ENDPOINT_URL: *minio-url
+      MINIO_S3_ACCESS_KEY: *minio-user
+      MINIO_S3_SECRET_ACCESS_KEY: *minio-password
+    command: --junitxml=/test-results/s3.xml integration_tests/s3
+
   qdrant:
     image: qdrant/qdrant:v1.21.0
     networks: [local]

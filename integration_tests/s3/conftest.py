@@ -4,7 +4,12 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
-from .base import MINIO_BUCKET_NAME, MINIO_S3_ENDPOINT_URL
+from .base import (
+    MINIO_BUCKET_NAME,
+    MINIO_S3_ENDPOINT_URL,
+    S3_BUCKET_NAME,
+    S3_ENDPOINT_URL,
+)
 
 # Env vars that the deltalake S3 backend copies from `storage_options` into the
 # process environment when a Delta table is opened (S3StorageOptions::from_map
@@ -36,23 +41,29 @@ def _clean_aws_credential_env(monkeypatch):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _ensure_minio_bucket():
+def _ensure_minio_buckets():
     # The MinIO container started by docker-compose comes up empty; the test
-    # suite owns the bucket it writes into and (re)creates it once per session.
+    # suite creates only the buckets hosted by that container.
     client = boto3.client(
         "s3",
         aws_access_key_id=os.environ["MINIO_S3_ACCESS_KEY"],
         aws_secret_access_key=os.environ["MINIO_S3_SECRET_ACCESS_KEY"],
         endpoint_url=MINIO_S3_ENDPOINT_URL,
     )
+    _ensure_bucket(client, MINIO_BUCKET_NAME)
+    if S3_ENDPOINT_URL == MINIO_S3_ENDPOINT_URL:
+        _ensure_bucket(client, S3_BUCKET_NAME)
+
+
+def _ensure_bucket(client, bucket_name: str) -> None:
     try:
-        client.head_bucket(Bucket=MINIO_BUCKET_NAME)
+        client.head_bucket(Bucket=bucket_name)
     except ClientError as exc:
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
         if status != 404:
             raise
         try:
-            client.create_bucket(Bucket=MINIO_BUCKET_NAME)
+            client.create_bucket(Bucket=bucket_name)
         except ClientError as create_exc:
             # Under pytest-xdist every worker has its own session, so they
             # race ``head_bucket`` -> ``create_bucket`` together. The first

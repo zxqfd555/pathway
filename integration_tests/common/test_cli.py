@@ -8,6 +8,8 @@ from deltalake import DeltaTable
 from pathway import cli
 
 REPOSITORY_URL = "https://github.com/pathway-labs/airbyte-to-deltalake"
+# The example runs with access to the license and the GitHub token.
+REPOSITORY_REVISION = "763db79669ec72350b91501ef48a1f3b6ed6991b"
 TRACKED_REPOSITORY_URL = "https://github.com/pathwaycom/pathway/"
 IDENTITY_PROGRAM = os.path.join(os.path.dirname(__file__), "identity.py")
 
@@ -21,6 +23,7 @@ def count_commits_in_pathway_repository(tmp_path):
 # changes between the remote run and the `count_commits_in_pathway_repository` method
 # execution.
 @pytest.mark.external_service
+@pytest.mark.requires_license
 @pytest.mark.flaky(reruns=2)
 def test_repository_url_feature(tmp_path):
     output_deltalake_path = tmp_path / "commit-lake"
@@ -32,6 +35,8 @@ def test_repository_url_feature(tmp_path):
         [
             "--repository-url",
             REPOSITORY_URL,
+            "--branch",
+            REPOSITORY_REVISION,
             "python",
             "main.py",
         ],
