@@ -4,14 +4,17 @@ x-tests: &tests
     dockerfile: ../.github/ci/light-nightly/Dockerfile
     target: core
   volumes:
-    - ../../../integration_tests:/tests/integration_tests:ro
-    - ../../../test-results:/test-results
+    - &test-source ../../../integration_tests:/tests/integration_tests:ro
+    - &test-results ../../../test-results:/test-results
   entrypoint: >-
     python -m pytest -v -ra --dist worksteal -n 2 --timeout=900 --integration-light
 
 networks:
   local:
     internal: true
+
+volumes:
+  drive-ids:
 
 services:
   common:
@@ -55,6 +58,38 @@ services:
       MINIO_S3_ACCESS_KEY: *minio-user
       MINIO_S3_SECRET_ACCESS_KEY: *minio-password
     command: --junitxml=/test-results/s3.xml integration_tests/s3
+
+  backlot:
+    build: ./gdrive
+    networks: [local]
+    volumes:
+      - drive-ids:/drive-ids
+    command:
+      - sh
+      - -ec
+      - |
+        python /seed.py > /tmp/drive.jsonl
+        backlot import /tmp/drive.jsonl --id-map /drive-ids/map.json
+        exec backlot serve --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  gdrive:
+    <<: *tests
+    networks: [local]
+    depends_on:
+      backlot:
+        condition: service_healthy
+    environment:
+      GDRIVE_BACKLOT_URL: http://backlot:8000
+    volumes:
+      - *test-source
+      - *test-results
+      - drive-ids:/drive-ids:ro
+    command: --junitxml=/test-results/gdrive.xml integration_tests/gdrive
 
   qdrant:
     image: qdrant/qdrant:v1.21.0

@@ -1,22 +1,57 @@
 import base64
 import json
+import os
+from collections.abc import Iterator
+from functools import partial
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
 from google.oauth2.service_account import Credentials as ServiceCredentials
+from googleapiclient import discovery
 from httplib2 import Http
 
 import pathway as pw
 from pathway.io.gdrive import _ListObjectsStrategy
 
 TEST_FILE_SIZE = 1550383
-FOLDER_WITH_ONE_FILE_ID = "1XisWrSjKMCx2jfUW8OSgt6L8veq8c4Mh"
-FOLDER_WITH_SYMLINK_ID = "1wS3IdC1oNLxeTV5ZOqGEmz8z15kRmsBt"
-FOLDER_WITH_2047_FOLDERS = "1MI1qu49ZjOsmJC_CPlKmXur--fevOLnN"
-FOLDER_WITH_128_FOLDERS = "1oOfVCMjJrmKvxlun8_BqkdXJIwK_pMY5"
+BACKLOT_URL = os.environ.get("GDRIVE_BACKLOT_URL")
 
-# https://drive.google.com/drive/u/0/folders/19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj
-FOLDER_WITH_TYPES = "19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj"
+if BACKLOT_URL:
+    with open("/drive-ids/map.json") as f:
+        ids = json.load(f)["documents"]["google_drive"]
+    FOLDER_WITH_ONE_FILE_ID = ids["single"]["id"]
+    FOLDER_WITH_SYMLINK_ID = ids["shortcuts"]["id"]
+    FOLDER_WITH_2047_FOLDERS = ids["tree2047"]["id"]
+    FOLDER_WITH_128_FOLDERS = ids["tree128"]["id"]
+    FOLDER_WITH_TYPES = ids["types"]["id"]
+
+    @pytest.fixture(scope="module")
+    def credentials_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+        response = requests.get(f"{BACKLOT_URL}/_meta/credentials", timeout=10)
+        response.raise_for_status()
+        account = response.json()["service_account"]
+        assert account["token_uri"] == f"{BACKLOT_URL}/oauth2/token"
+        directory = tmp_path_factory.mktemp("drive")
+        (directory / "credentials.json").write_text(json.dumps(account))
+
+        # Route the SDK's metadata and download clients to the same local server.
+        options = {"api_endpoint": f"{BACKLOT_URL}/drive/v3"}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                discovery, "build", partial(discovery.build, client_options=options)
+            )
+            yield directory
+
+else:
+    FOLDER_WITH_ONE_FILE_ID = "1XisWrSjKMCx2jfUW8OSgt6L8veq8c4Mh"
+    FOLDER_WITH_SYMLINK_ID = "1wS3IdC1oNLxeTV5ZOqGEmz8z15kRmsBt"
+    FOLDER_WITH_2047_FOLDERS = "1MI1qu49ZjOsmJC_CPlKmXur--fevOLnN"
+    FOLDER_WITH_128_FOLDERS = "1oOfVCMjJrmKvxlun8_BqkdXJIwK_pMY5"
+
+    # https://drive.google.com/drive/u/0/folders/19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj
+    FOLDER_WITH_TYPES = "19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj"
 
 
 @pytest.mark.parametrize(
