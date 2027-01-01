@@ -24,6 +24,21 @@ RUN apk add --no-cache openssl
 FROM core AS wordcount
 RUN uv pip install --system --no-cache 'azure-storage-blob>=12,<13'
 
+FROM core AS db-connectors
+# The db_connectors conftest imports the common SQL and MongoDB clients.
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libstdc++6 openssl \
+    && rm -rf /var/lib/apt/lists/*
+RUN uv pip install --system --no-cache psycopg2-binary pymongo mysql-connector-python lz4 pymssql \
+    'chromadb-client>=0.5,<2' 'qdrant-client>=1.9,<2' 'weaviate-client>=4.9,<4.19' 'pinecone>=5,<10' \
+    'pymilvus>=2.6.19,<3' 'milvus-lite>=2.4.2,<3'
+
+# Build the CPU model layer only for the last phase, after removing database containers.
+FROM db-connectors AS db-leann
+RUN uv pip install --system --no-cache --torch-backend cpu \
+        'leann-core==0.3.7' 'leann-backend-hnsw==0.3.7' 'transformers>=4.53,<5' 'pydantic<2.14' \
+    && python -c 'from huggingface_hub import snapshot_download; snapshot_download("facebook/contriever", allow_patterns=["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"])'
+ENV HF_HUB_OFFLINE=1
+
 FROM core AS common
 # The CLI example installs Pathway again with pip in its own virtualenv.
 ENV PIP_ONLY_BINARY=deltalake

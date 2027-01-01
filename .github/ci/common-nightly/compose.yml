@@ -91,21 +91,9 @@ services:
 
   wordcount:
     <<: *tests
-    build: &wordcount-build
+    build:
       <<: *build
       target: wordcount
-    environment:
-      - PATHWAY_LICENSE_KEY
-    # Each engine run uses all four CPUs. Run pytest cases sequentially.
-    entrypoint: python -m pytest -v -ra --durations=15
-    command: >-
-      --junitxml=/test-results/wordcount.xml
-      integration_tests/wordcount/nightly.py::test_new_data
-      integration_tests/wordcount/test_harness.py
-
-  wordcount-recovery:
-    <<: *tests
-    build: *wordcount-build
     networks: [local, default]
     depends_on:
       minio:
@@ -118,6 +106,7 @@ services:
       - azurite-cert:/usr/local/share/ca-certificates:ro
       - ./wordcount.py:/tests/wordcount.py:ro
     environment:
+      WORDCOUNT_DAY: ${WORDCOUNT_DAY:-}
       PATHWAY_LICENSE_KEY: ${PATHWAY_LICENSE_KEY:-}
       AWS_ENDPOINT_URL_S3: *minio-url
       AWS_EC2_METADATA_DISABLED: "true"
@@ -132,11 +121,7 @@ services:
       - -ec
       - |
         update-ca-certificates
-        python wordcount.py
-        exec python -m pytest -v -ra --durations=15 \
-          --junitxml=/test-results/wordcount-recovery.xml \
-          integration_tests/wordcount/nightly.py::test_recovery \
-          integration_tests/wordcount/test_azure_persistence.py
+        exec python wordcount.py
 
   backlot:
     build: ./gdrive

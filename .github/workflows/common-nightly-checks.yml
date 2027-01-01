@@ -34,6 +34,7 @@ jobs:
         integration_tests/iceberg/
         integration_tests/airbyte/
         integration_tests/common/
+        integration_tests/db_connectors/
         integration_tests/s3/
         integration_tests/wordcount/
         integration_tests/gdrive/
@@ -43,7 +44,9 @@ jobs:
     name: common nightly / ${{ matrix.suite }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (matrix.suite == 'common' || matrix.suite == 'xpack-parsers') && 60 || 40 }}
+    timeout-minutes: >-
+      ${{ (matrix.suite == 'wordcount' || matrix.suite == 'db-connectors') && 120 ||
+          (matrix.suite == 'common' || matrix.suite == 'xpack-parsers') && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,21 +56,25 @@ jobs:
           - iceberg
           - airbyte
           - common
+          - db-connectors
           - s3
           - wordcount
-          - wordcount-recovery
           - gdrive
           - xpack
           - xpack-models
           - xpack-parsers
     env:
-      COMPOSE_FILE: .github/ci/common-nightly/compose.yml
+      COMPOSE_FILE: >-
+        ${{ matrix.suite == 'db-connectors' && '.github/ci/common-nightly/db-connectors/compose.yml' ||
+            '.github/ci/common-nightly/compose.yml' }}
       SUITE: ${{ matrix.suite }}
     steps:
       # Use the workflow revision's stack even when testing a fork.
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: .github/ci/common-nightly
+          sparse-checkout: |
+            .github/ci/common-nightly
+            .github/ci/message-queues
           persist-credentials: false
 
       - uses: actions/download-artifact@v7
@@ -77,11 +84,12 @@ jobs:
       - name: Run integration tests
         id: tests
         env:
+          DB_REMOVE_IMAGES: ${{ runner.environment == 'github-hosted' }}
           PATHWAY_LICENSE_KEY: >-
             ${{ needs.build.outputs.trusted == 'true' &&
                 (matrix.suite == 'monitoring' || matrix.suite == 'iceberg' ||
-                 matrix.suite == 'common' || matrix.suite == 'xpack' ||
-                 matrix.suite == 'wordcount' || matrix.suite == 'wordcount-recovery') &&
+                 matrix.suite == 'common' || matrix.suite == 'db-connectors' ||
+                 matrix.suite == 'xpack' || matrix.suite == 'wordcount') &&
                 secrets.PATHWAY_LICENSE_KEY || '' }}
           GITHUB_PERSONAL_ACCESS_TOKEN: >-
             ${{ needs.build.outputs.trusted == 'true' && matrix.suite == 'common' &&
@@ -93,7 +101,11 @@ jobs:
             exit 0
           fi
           mkdir -p test-results
-          docker compose run --rm --build "$SUITE"
+          if [[ "$SUITE" == db-connectors ]]; then
+            bash .github/ci/common-nightly/db-connectors/run.sh
+          else
+            docker compose run --rm --build "$SUITE"
+          fi
 
       - name: Show service diagnostics
         if: failure()
@@ -109,6 +121,6 @@ jobs:
         if: always() && steps.tests.outputs.skipped != 'true'
         with:
           name: common-nightly-${{ matrix.suite }}-results
-          path: test-results/${{ matrix.suite }}.xml
+          path: test-results/${{ matrix.suite }}*.xml
           if-no-files-found: error
           retention-days: 7
