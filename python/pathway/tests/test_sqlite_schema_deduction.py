@@ -13,11 +13,7 @@ import pytest
 
 import pathway as pw
 from pathway.internals import dtype as dt
-from pathway.tests.utils import (
-    FileLinesNumberChecker,
-    needs_multiprocessing_fork,
-    wait_result_with_checker,
-)
+from pathway.tests.utils import FileLinesNumberChecker, run, wait_result_with_checker
 
 
 def _create_database(path: pathlib.Path, *statements: str) -> None:
@@ -106,7 +102,12 @@ def test_sqlite_schema_deduction_rejects_unusable_column_name(tmp_path):
         pw.io.sqlite.read(database_path, "logs")
 
 
-@needs_multiprocessing_fork
+def _stream_users(database_path: pathlib.Path, output_path: pathlib.Path) -> None:
+    table = pw.io.sqlite.read(database_path, "users", autocommit_duration_ms=1)
+    pw.io.jsonlines.write(table, output_path)
+    run()
+
+
 def test_sqlite_schema_deduction_reads_the_rows(tmp_path):
     database_path = tmp_path / "test.db"
     output_path = tmp_path / "output.jsonl"
@@ -117,9 +118,13 @@ def test_sqlite_schema_deduction_reads_the_rows(tmp_path):
         "INSERT INTO users VALUES (1, 'Alice', 1, '2026-01-02 03:04:05', 'x')",
         "INSERT INTO users VALUES (2, 'Bob', NULL, NULL, 5)",
     )
-    table = pw.io.sqlite.read(database_path, "users", autocommit_duration_ms=1)
-    pw.io.jsonlines.write(table, output_path)
-    wait_result_with_checker(FileLinesNumberChecker(output_path, 2), 30)
+    wait_result_with_checker(
+        FileLinesNumberChecker(output_path, 2),
+        30,
+        target=_stream_users,
+        args=(database_path, output_path),
+        spawn=True,
+    )
 
     with open(output_path) as f:
         rows = sorted((json.loads(line) for line in f), key=lambda r: r["id"])

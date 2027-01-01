@@ -28,7 +28,6 @@ from pathway.tests.utils import (
     assert_table_equality,
     assert_table_equality_wo_index,
     assert_table_equality_wo_types,
-    needs_multiprocessing_fork,
     run,
     run_all,
     wait_result_with_checker,
@@ -2043,7 +2042,23 @@ def test_non_deterministic_udf_expected_deletion_error_with_on_disk_cache(
         run_all(**udf_cache_kwargs)
 
 
-@needs_multiprocessing_fork
+def _write_cached_udf(
+    input_path: pathlib.Path, output_path: pathlib.Path, cache_dir: pathlib.Path
+) -> None:
+    class InputSchema(pw.Schema):
+        a: int
+
+    t = pw.io.csv.read(input_path, schema=InputSchema, mode="static")
+
+    @pw.udf
+    def inc(a: int) -> int:
+        return a + 1
+
+    res = t.select(ret=inc(pw.this.a))
+    pw.io.csv.write(res, output_path)
+    run(udf_cache_directory=str(cache_dir))
+
+
 def test_udf_cache_directory_multiple_processes(
     tmp_path: pathlib.Path, port: int
 ) -> None:
@@ -2052,22 +2067,8 @@ def test_udf_cache_directory_multiple_processes(
     output_path = tmp_path / "output.csv"
     input_path.write_text("a\n" + "\n".join(str(i) for i in range(1, 11)) + "\n")
 
-    class InputSchema(pw.Schema):
-        a: int
-
     class OutputSchema(pw.Schema):
         ret: int
-
-    def target():
-        t = pw.io.csv.read(input_path, schema=InputSchema, mode="static")
-
-        @pw.udf
-        def inc(a: int) -> int:
-            return a + 1
-
-        res = t.select(ret=inc(pw.this.a))
-        pw.io.csv.write(res, output_path)
-        run(udf_cache_directory=str(cache_dir))
 
     def checker() -> bool:
         if not output_path.exists():
@@ -2086,7 +2087,9 @@ def test_udf_cache_directory_multiple_processes(
     wait_result_with_checker(
         checker,
         30,
-        target=target,
+        target=_write_cached_udf,
+        args=(input_path, output_path, cache_dir),
+        spawn=True,
         processes=2,
         first_port=port,
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import multiprocessing
 import os
 import pathlib
 import re
@@ -33,6 +34,7 @@ from pathway.tests.utils import (
     mp_fork,
     needs_multiprocessing_fork,
     run_all,
+    terminate_process,
     warns_here,
     xfail_on_multiple_threads,
 )
@@ -6644,16 +6646,30 @@ def test_remove_retractions():
     assert_stream_equality(res, expected_stream)
 
 
-@needs_multiprocessing_fork
-def test_termination_after_fork():
+def _check_termination_after_fork():
+    # Start the logger before forking, independently of prior tests in this
+    # worker. The child must recreate its own logger to flush and exit.
+    pw.run()
     p = mp_fork.Process(target=pw.run)
     p.start()
     try:
-        p.join(timeout=1)
+        p.join(timeout=10)
         assert p.exitcode == 0
     finally:
-        p.terminate()
-        p.join()
+        terminate_process(p)
+
+
+@needs_multiprocessing_fork
+def test_termination_after_fork():
+    parent = multiprocessing.get_context("spawn").Process(
+        target=_check_termination_after_fork
+    )
+    parent.start()
+    try:
+        parent.join(timeout=60)
+        assert parent.exitcode == 0
+    finally:
+        terminate_process(parent)
 
 
 def test_dtype_pandas():
