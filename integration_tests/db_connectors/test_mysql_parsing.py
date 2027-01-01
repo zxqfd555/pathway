@@ -12,6 +12,7 @@ checks the value survived the trip.
 
 import datetime
 import json
+import multiprocessing
 from typing import Any, get_args, get_origin
 
 import pandas as pd
@@ -26,7 +27,7 @@ from utils import (
 import pathway as pw
 from pathway.internals import api
 from pathway.internals.parse_graph import G
-from pathway.tests.utils import ExceptionAwareThread, run, wait_result_with_checker
+from pathway.tests.utils import run, terminate_process, wait_result_with_checker
 
 pytestmark = pytest.mark.xdist_group("mysql")
 
@@ -203,45 +204,56 @@ def _test_mysql_static(mysql: MySQLContext, item_type: Any, items: list[Any]) ->
     return input_table_name
 
 
+def _stream_mysql(
+    item_type: Any, input_table_name: str, output_table_name: str
+) -> None:
+    class InputSchemaWithPkey(pw.Schema):
+        pkey: int = pw.column_definition(primary_key=True)
+        item: item_type
+
+    read_table = pw.io.mysql.read(
+        MYSQL_CONNECTION_STRING,
+        input_table_name,
+        InputSchemaWithPkey,
+        mode="streaming",
+    )
+    pw.io.mysql.write(
+        read_table,
+        MYSQL_CONNECTION_STRING,
+        table_name=output_table_name,
+        init_mode="create_if_not_exists",
+    )
+    run()
+
+
 def _test_mysql_streaming(
     mysql: MySQLContext, item_type: Any, items: list[Any]
 ) -> None:
     input_table_name = _test_mysql_static(mysql, item_type, items)
     mysql.grant_replication_privileges()
-
     output_table_name = mysql.random_table_name()
-
-    class InputSchemaWithPkey(pw.Schema):
-        pkey: int = pw.column_definition(primary_key=True)
-        item: item_type
-
-    # New rows for the streaming phase; pkey is offset by len(items) to avoid
-    # colliding with the rows the static phase already wrote.
-    streaming_rows = [
-        {"pkey": len(items) + index, "item": item} for index, item in enumerate(items)
+    input_rows = [
+        {"pkey": index, "item": item} for index, item in enumerate(items + items)
     ]
 
-    def streaming_target():
-        # Separate connection so this thread's cursor does not race with the main
-        # thread's MysqlRowCountChecker.
-        thread_mysql = MySQLContext()
+    # The reader must not inherit threads or connections from the static run.
+    # Keep the binlog protected from PURGE BINARY LOGS until the reader exits.
+    with binlog_reader_access():
+        reader = multiprocessing.get_context("spawn").Process(
+            target=_stream_mysql,
+            args=(item_type, input_table_name, output_table_name),
+        )
+        reader.start()
         try:
-            for index, row in enumerate(streaming_rows):
-                # Wait for the snapshot (len(items) rows) plus every previously
-                # inserted streaming row to land in the output before inserting
-                # more.
+            for row in input_rows[len(items) :]:
+                # Wait for the snapshot, then for each previous binlog event.
                 wait_result_with_checker(
-                    MysqlRowCountChecker(
-                        thread_mysql, output_table_name, index + len(items)
-                    ),
+                    MysqlRowCountChecker(mysql, output_table_name, row["pkey"]),
                     60,
                     target=None,
                 )
-                # The input table was created by pw.io.mysql.write, which
-                # appends non-nullable `time`/`diff` columns; the binlog reader
-                # only maps `pkey` and `item`, so any valid metadata values work
-                # here.
-                thread_mysql.insert_row(
+                # The static writer added non-nullable time and diff columns.
+                mysql.insert_row(
                     input_table_name,
                     {
                         "pkey": row["pkey"],
@@ -250,45 +262,16 @@ def _test_mysql_streaming(
                         "diff": 1,
                     },
                 )
+            wait_result_with_checker(
+                MysqlRowCountChecker(mysql, output_table_name, len(input_rows)),
+                120,
+                target=None,
+            )
         finally:
-            thread_mysql.close()
-
-    # Hold the binlog reader lock for the whole tailing phase so the
-    # server-global PURGE BINARY LOGS in the persistence-purge test cannot
-    # delete the log file this reader is resuming from (see
-    # ``binlog_reader_access`` in utils.py).
-    with binlog_reader_access():
-        streaming_thread = ExceptionAwareThread(target=streaming_target, daemon=True)
-        streaming_thread.start()
-
-        G.clear()
-        read_table = pw.io.mysql.read(
-            MYSQL_CONNECTION_STRING,
-            input_table_name,
-            InputSchemaWithPkey,
-            mode="streaming",
-        )
-        pw.io.mysql.write(
-            read_table,
-            MYSQL_CONNECTION_STRING,
-            table_name=output_table_name,
-            init_mode="create_if_not_exists",
-        )
-        # Forks a process that runs pw.run() on the streaming graph; the parent
-        # polls until the output table holds both the snapshot and the streamed
-        # rows.
-        wait_result_with_checker(
-            MysqlRowCountChecker(mysql, output_table_name, 2 * len(items)),
-            120,
-        )
-        streaming_thread.join()
+            terminate_process(reader)
 
     output_rows = mysql.get_table_contents(output_table_name, ["pkey", "item"])
-
-    all_input_rows = list(streaming_rows)
-    for index, item in enumerate(items):
-        all_input_rows.append({"pkey": index, "item": item})
-    _compare_input_and_output(item_type, all_input_rows, output_rows)
+    _compare_input_and_output(item_type, input_rows, output_rows)
 
 
 def _test_mysql(mysql: MySQLContext, item_type: Any, items: list[Any]) -> None:

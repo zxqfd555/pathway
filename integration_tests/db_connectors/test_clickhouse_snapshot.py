@@ -15,7 +15,7 @@ import datetime
 import pytest
 
 import pathway as pw
-from pathway.tests.utils import wait_result_with_checker
+from pathway.tests.utils import run, wait_result_with_checker
 
 WAIT_TIMEOUT_SECONDS = 60
 
@@ -63,7 +63,9 @@ def _run_snapshot_stream(
         init_mode=init_mode,
     )
     checker = _final_equals_checker(clickhouse, table_name, columns, sort_by, expected)
-    wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS)
+    # The simulated stream is finite. Flush every batch before checking FINAL.
+    run()
+    wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS, target=None)
     return table_name
 
 

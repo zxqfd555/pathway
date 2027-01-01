@@ -6,7 +6,7 @@ import pytest
 from utils import EntryCountChecker
 
 import pathway as pw
-from pathway.tests.utils import ExceptionAwareThread, wait_result_with_checker
+from pathway.tests.utils import ExceptionAwareThread, run, wait_result_with_checker
 
 # ClickHouse insertion via the native protocol is synchronous and immediately
 # queryable over HTTP, but a freshly started server may still be warming up, so
@@ -45,7 +45,8 @@ def _write_static_table(table, clickhouse, table_name, n_expected, **write_kwarg
     checker = EntryCountChecker(
         n_expected, clickhouse, table_name=table_name, column_names=["diff"]
     )
-    wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS)
+    run()
+    wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS, target=None)
 
 
 def test_clickhouse_scalar_roundtrip(clickhouse):
