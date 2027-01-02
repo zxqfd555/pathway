@@ -6,7 +6,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 import pathway as pw
-from pathway.tests.utils import get_aws_s3_settings, get_minio_settings
+from pathway.tests.utils import get_minio_settings
 
 # HTTP statuses returned when the S3/MinIO backend (or the proxy in front of it)
 # is momentarily unavailable, as opposed to the request itself being wrong.
@@ -68,12 +68,27 @@ S3_BUCKET_NAME = "aws-integrationtest"
 # this env var to point the suite at a MinIO running elsewhere (local dev, CI
 # debugging, etc.).
 MINIO_S3_ENDPOINT_URL = os.environ.get("MINIO_S3_ENDPOINT_URL", "http://minio:9000")
-AWS_S3_SETTINGS = pw.io.s3.AwsS3Settings(
-    access_key=os.environ["AWS_S3_ACCESS_KEY"],
-    secret_access_key=os.environ["AWS_S3_SECRET_ACCESS_KEY"],
-    bucket_name=S3_BUCKET_NAME,
-    region="eu-central-1",
-)
+# boto3 also uses this override for uploads, deletes and the s3_path teardown.
+S3_ENDPOINT_URL = os.environ.get("AWS_ENDPOINT_URL_S3")
+S3_REGION = "us-east-1" if S3_ENDPOINT_URL else "eu-central-1"
+
+
+def get_aws_s3_settings(
+    *, bucket_name: str | None = S3_BUCKET_NAME, use_profile: bool = False
+) -> pw.io.s3.AwsS3Settings:
+    return pw.io.s3.AwsS3Settings(
+        access_key=None if use_profile else os.environ["AWS_S3_ACCESS_KEY"],
+        secret_access_key=(
+            None if use_profile else os.environ["AWS_S3_SECRET_ACCESS_KEY"]
+        ),
+        bucket_name=bucket_name,
+        region=S3_REGION,
+        endpoint=S3_ENDPOINT_URL,
+        with_path_style=bool(S3_ENDPOINT_URL),
+    )
+
+
+AWS_S3_SETTINGS = get_aws_s3_settings()
 MINIO_S3_SETTINGS = pw.io.minio.MinIOSettings(
     bucket_name=MINIO_BUCKET_NAME,
     access_key=os.environ["MINIO_S3_ACCESS_KEY"],

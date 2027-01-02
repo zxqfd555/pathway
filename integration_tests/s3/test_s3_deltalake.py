@@ -23,8 +23,12 @@ from .base import (
     MINIO_S3_ENDPOINT_URL,
     MINIO_S3_SETTINGS,
     S3_BUCKET_NAME,
+    S3_ENDPOINT_URL,
+    S3_REGION,
     retry_on_transient_s3_error,
 )
+
+pytestmark = pytest.mark.requires_license
 
 
 def get_deltalake_connection_options(storage_type):
@@ -36,10 +40,12 @@ def get_deltalake_connection_options(storage_type):
             {
                 "AWS_ACCESS_KEY_ID": os.environ["AWS_S3_ACCESS_KEY"],
                 "AWS_SECRET_ACCESS_KEY": os.environ["AWS_S3_SECRET_ACCESS_KEY"],
-                "AWS_REGION": "eu-central-1",
+                "AWS_REGION": S3_REGION,
                 "AWS_BUCKET_NAME": S3_BUCKET_NAME,
             }
         )
+        if S3_ENDPOINT_URL:
+            options.update(AWS_ENDPOINT_URL=S3_ENDPOINT_URL, AWS_ALLOW_HTTP="true")
     elif storage_type == "minio":
         options.update(
             {
@@ -66,7 +72,8 @@ def write_deltalake_with_auth(storage_type, s3_path, chunk, **kwargs):
     retry_on_transient_s3_error(
         lambda: write_deltalake(
             s3_path,
-            chunk,
+            # Keep the primary key as a column when converting pandas to Arrow.
+            chunk.reset_index(),
             storage_options=get_deltalake_connection_options(storage_type),
             **kwargs,
         )
@@ -88,7 +95,7 @@ def _append_versions(storage_type, lake_path, start_idx, end_idx):
     [
         AWS_S3_SETTINGS,
         MINIO_S3_SETTINGS,
-        None,
+        pytest.param(None, marks=pytest.mark.external_service),
     ],
 )
 def test_streaming_from_deltalake(credentials, tmp_path, s3_path):
@@ -156,7 +163,7 @@ def test_streaming_from_deltalake(credentials, tmp_path, s3_path):
     [
         AWS_S3_SETTINGS,
         MINIO_S3_SETTINGS,
-        None,
+        pytest.param(None, marks=pytest.mark.external_service),
     ],
 )
 @pytest.mark.parametrize("min_commit_frequency", [None, 60_000])
@@ -200,7 +207,7 @@ def test_output(credentials, min_commit_frequency, tmp_path, s3_path):
     [
         AWS_S3_SETTINGS,
         MINIO_S3_SETTINGS,
-        None,
+        pytest.param(None, marks=pytest.mark.external_service),
     ],
 )
 def test_input(credentials, tmp_path, s3_path):

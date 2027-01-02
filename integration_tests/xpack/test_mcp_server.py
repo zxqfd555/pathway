@@ -51,6 +51,7 @@ async def _ready_client(
     raise TimeoutError(f"Server at {base_url} did not become ready in {timeout_s}s")
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_list_mcp_tools(tcp_port):
     def pipeline():
@@ -93,6 +94,7 @@ async def test_list_mcp_tools(tcp_port):
         assert {tool.name for tool in tools} == {"test-tool-1", "test-tool-2"}
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_mcp_unstructured_content(tcp_port):
     def pipeline():
@@ -143,6 +145,7 @@ async def test_mcp_unstructured_content(tcp_port):
         assert response.content[0].text == "NANNANNAN"
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_mcp_structured_content(tcp_port):
     def pipeline():
@@ -200,6 +203,7 @@ async def test_mcp_structured_content(tcp_port):
         assert response.structured_content == {"text": "NANNANNAN"}
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_pathway_mcp(tcp_port):
 
@@ -288,6 +292,7 @@ async def test_pathway_mcp(tcp_port):
         assert max_response.content[0].text == "20"
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_json_input(tcp_port):
     def pipeline():
@@ -335,6 +340,7 @@ async def _assert_unauthenticated_requests_rejected(port: int) -> None:
             assert response.status_code == 401
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_mcp_server_with_auth_accepts_only_valid_tokens(tcp_port):
     def pipeline():
@@ -363,6 +369,7 @@ async def test_mcp_server_with_auth_accepts_only_valid_tokens(tcp_port):
         await _assert_unauthenticated_requests_rejected(tcp_port)
 
 
+@pytest.mark.requires_license
 @pytest.mark.asyncio
 async def test_pathway_mcp_with_auth_accepts_only_valid_tokens(tcp_port):
     class Echo(McpServable):

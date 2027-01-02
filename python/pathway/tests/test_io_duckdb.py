@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import multiprocessing
 import os
 import pathlib
 import time
+from typing import Any
 
 import numpy as np
 import pytest
@@ -17,6 +19,7 @@ from pathway.tests.utils import (
     needs_multiprocessing_fork,
     only_with_license_key,
     run,
+    terminate_process,
     write_lines,
 )
 
@@ -926,22 +929,9 @@ def test_detach_snapshot_across_batches(tmp_path: pathlib.Path):
     assert rows == [("a", 9)]
 
 
-@only_with_license_key
-@needs_multiprocessing_fork
-def test_detach_allows_concurrent_readonly_reader(tmp_path: pathlib.Path):
-    """The headline scenario: while a streaming pipeline with
-    ``detach_between_batches=True`` runs in a separate process, this process
-    polls the database with short-lived read-only connections (retrying on lock
-    contention) and reads committed rows in the gaps between batches. The input
-    stream deliberately continues only after a read-only probe has seen the
-    first batch, proving the reads happen mid-run, not after the writer is
-    done."""
-    inputs_path = tmp_path / "inputs"
-    os.mkdir(inputs_path)
-    db_path = str(tmp_path / "out.duckdb")
-    first_batch = list(range(5))
-    second_batch = list(range(5, 10))
-
+def _run_streaming_writer(
+    inputs_path: pathlib.Path, db_path: str, **options: Any
+) -> None:
     class InputSchema(pw.Schema):
         value: int
 
@@ -956,15 +946,37 @@ def test_detach_allows_concurrent_readonly_reader(tmp_path: pathlib.Path):
         table_name="t",
         database=db_path,
         init_mode="create_if_not_exists",
-        detach_between_batches=True,
+        **options,
     )
+
+    run()
+
+
+@only_with_license_key
+def test_detach_allows_concurrent_readonly_reader(tmp_path: pathlib.Path):
+    """The headline scenario: while a streaming pipeline with
+    ``detach_between_batches=True`` runs in a separate process, this process
+    polls the database with short-lived read-only connections (retrying on lock
+    contention) and reads committed rows in the gaps between batches. The input
+    stream deliberately continues only after a read-only probe has seen the
+    first batch, proving the reads happen mid-run, not after the writer is
+    done."""
+    inputs_path = tmp_path / "inputs"
+    os.mkdir(inputs_path)
+    db_path = str(tmp_path / "out.duckdb")
+    first_batch = list(range(5))
+    second_batch = list(range(5, 10))
 
     write_lines(
         inputs_path / "one.jsonl",
         [json.dumps({"value": value}) for value in first_batch],
     )
 
-    pathway_process = mp_fork.Process(target=run)
+    pathway_process = multiprocessing.get_context("spawn").Process(
+        target=_run_streaming_writer,
+        args=(inputs_path, db_path),
+        kwargs={"detach_between_batches": True},
+    )
     pathway_process.start()
     try:
         _wait_for_row_count(
@@ -980,12 +992,10 @@ def test_detach_allows_concurrent_readonly_reader(tmp_path: pathlib.Path):
         total = len(first_batch) + len(second_batch)
         _wait_for_row_count(db_path, "t", total, BATCH_VISIBLE_TIMEOUT_SEC)
     finally:
-        pathway_process.terminate()
-        pathway_process.join()
+        terminate_process(pathway_process)
 
 
 @only_with_license_key
-@needs_multiprocessing_fork
 def test_default_mode_keeps_file_locked_while_running(tmp_path: pathlib.Path):
     """Guardrail for the default behavior: with ``detach_between_batches=False``
     the writer holds the database open for the whole run, so every read-only
@@ -1000,23 +1010,9 @@ def test_default_mode_keeps_file_locked_while_running(tmp_path: pathlib.Path):
         [json.dumps({"value": value}) for value in range(5)],
     )
 
-    class InputSchema(pw.Schema):
-        value: int
-
-    table = pw.io.jsonlines.read(
-        inputs_path,
-        schema=InputSchema,
-        mode="streaming",
-        autocommit_duration_ms=100,
+    pathway_process = multiprocessing.get_context("spawn").Process(
+        target=_run_streaming_writer, args=(inputs_path, db_path)
     )
-    pw.io.duckdb.write(
-        table,
-        table_name="t",
-        database=db_path,
-        init_mode="create_if_not_exists",
-    )
-
-    pathway_process = mp_fork.Process(target=run)
     pathway_process.start()
     try:
         # The writer creates the database file when it opens it, so the file
@@ -1040,8 +1036,7 @@ def test_default_mode_keeps_file_locked_while_running(tmp_path: pathlib.Path):
             time.sleep(0.1)
         assert any("lock" in error.lower() for error in errors)
     finally:
-        pathway_process.terminate()
-        pathway_process.join()
+        terminate_process(pathway_process)
 
 
 @only_with_license_key

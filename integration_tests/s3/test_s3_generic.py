@@ -12,12 +12,14 @@ import pathway as pw
 from pathway.internals import api
 from pathway.internals.monitoring import MonitoringLevel
 from pathway.internals.parse_graph import G
-from pathway.tests.utils import get_aws_s3_settings, write_lines
+from pathway.tests.utils import write_lines
 
 from .base import (
     MINIO_BUCKET_NAME,
     MINIO_S3_ENDPOINT_URL,
+    S3_ENDPOINT_URL,
     create_jsonlines,
+    get_aws_s3_settings,
     put_aws_object,
     put_minio_object,
     read_jsonlines_fields,
@@ -253,11 +255,7 @@ def test_s3_alternative_path(tmp_path: pathlib.Path, s3_path: str):
 
     table = pw.io.s3.read(
         f"s3://aws-integrationtest/{input_s3_path}",
-        aws_s3_settings=pw.io.s3.AwsS3Settings(
-            access_key=os.environ["AWS_S3_ACCESS_KEY"],
-            secret_access_key=os.environ["AWS_S3_SECRET_ACCESS_KEY"],
-            region="eu-central-1",
-        ),
+        aws_s3_settings=get_aws_s3_settings(bucket_name=None),
         schema=pw.schema_from_types(key=int, value=str),
         mode="static",
         format="csv",
@@ -282,11 +280,7 @@ def test_s3_wrong_path(tmp_path: pathlib.Path, s3_path: str):
 
     table = pw.io.s3.read(
         f"s3://aws-integrationtest/{input_s3_path}",
-        aws_s3_settings=pw.io.s3.AwsS3Settings(
-            access_key=os.environ["AWS_S3_ACCESS_KEY"],
-            secret_access_key=os.environ["AWS_S3_SECRET_ACCESS_KEY"],
-            region="eu-central-1",
-        ),
+        aws_s3_settings=get_aws_s3_settings(bucket_name=None),
         format="csv",
         schema=pw.schema_from_types(key=int, value=str),
         mode="static",
@@ -301,8 +295,7 @@ def test_s3_wrong_path(tmp_path: pathlib.Path, s3_path: str):
         pw.run()
 
 
-def test_s3_creds_from_profiles(tmp_path: pathlib.Path, s3_path: str, monkeypatch):
-    monkeypatch.setenv("AWS_PROFILE", "aws-integrationtest")
+def test_s3_creds_from_profiles(tmp_path: pathlib.Path, s3_path: str):
     input_s3_path = f"{s3_path}/input.csv"
     output_path = tmp_path / "output.csv"
     model_output_path = tmp_path / "model_output.csv"
@@ -312,17 +305,28 @@ def test_s3_creds_from_profiles(tmp_path: pathlib.Path, s3_path: str, monkeypatc
     put_aws_object(input_s3_path, input_contents)
     write_lines(model_output_path, input_contents)
 
-    table = pw.io.s3.read(
-        f"s3://aws-integrationtest/{input_s3_path}",
-        aws_s3_settings=pw.io.s3.AwsS3Settings(region="eu-central-1"),
-        schema=pw.schema_from_types(key=int, value=str),
-        format="csv",
-        mode="static",
-        autocommit_duration_ms=1000,
-    )
+    # Only the reader uses the profile. boto3 caches its config before this test.
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        if S3_ENDPOINT_URL:
+            profile = tmp_path / "credentials"
+            profile.write_text(
+                "[aws-integrationtest]\n"
+                f"aws_access_key_id = {os.environ['AWS_S3_ACCESS_KEY']}\n"
+                f"aws_secret_access_key = {os.environ['AWS_S3_SECRET_ACCESS_KEY']}\n"
+            )
+            monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(profile))
+        monkeypatch.setenv("AWS_PROFILE", "aws-integrationtest")
+        table = pw.io.s3.read(
+            f"s3://aws-integrationtest/{input_s3_path}",
+            aws_s3_settings=get_aws_s3_settings(bucket_name=None, use_profile=True),
+            schema=pw.schema_from_types(key=int, value=str),
+            format="csv",
+            mode="static",
+            autocommit_duration_ms=1000,
+        )
 
-    pw.io.csv.write(table, str(output_path))
-    pw.run()
+        pw.io.csv.write(table, str(output_path))
+        pw.run()
 
     result = pd.read_csv(
         output_path, usecols=["key", "value"], index_col=["key"]
@@ -333,6 +337,7 @@ def test_s3_creds_from_profiles(tmp_path: pathlib.Path, s3_path: str, monkeypatc
     assert result.equals(expected)
 
 
+@pytest.mark.external_service
 def test_s3_full_autodetect(tmp_path: pathlib.Path, s3_path: str):
     input_s3_path = f"{s3_path}/input.csv"
     output_path = tmp_path / "output.csv"
@@ -378,6 +383,7 @@ def run_csv_reader_with_path_filter(
         root_path,
         format="csv",
         mode="static",
+        aws_s3_settings=get_aws_s3_settings() if S3_ENDPOINT_URL else None,
         path_filter=path_filter,
         schema=InputSchema,
     )
@@ -410,6 +416,7 @@ def test_s3_objects_filter(tmp_path: pathlib.Path, s3_path: str):
         f"s3://aws-integrationtest/{s3_path}",
         format="plaintext_by_object",
         mode="static",
+        aws_s3_settings=get_aws_s3_settings() if S3_ENDPOINT_URL else None,
         path_filter="*.json",
         with_metadata=True,
     )

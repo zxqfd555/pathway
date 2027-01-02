@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Generator
 
@@ -118,6 +120,34 @@ def disable_monitoring(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def credentials_dir() -> Path:
     return CREDENTIALS_DIR
+
+
+@pytest.fixture(scope="module")
+def drive_credentials_dir(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Generator[Path, None, None]:
+    backlot_url = os.environ.get("GDRIVE_BACKLOT_URL")
+    if not backlot_url:
+        yield CREDENTIALS_DIR
+        return
+
+    import requests
+    from googleapiclient import discovery
+
+    response = requests.get(f"{backlot_url}/_meta/credentials", timeout=10)
+    response.raise_for_status()
+    account = response.json()["service_account"]
+    assert account["token_uri"] == f"{backlot_url}/oauth2/token"
+    directory = tmp_path_factory.mktemp("drive")
+    (directory / "credentials.json").write_text(json.dumps(account))
+
+    # Route the SDK's metadata and download clients to the same local server.
+    options = {"api_endpoint": f"{backlot_url}/drive/v3"}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            discovery, "build", partial(discovery.build, client_options=options)
+        )
+        yield directory
 
 
 @pytest.fixture

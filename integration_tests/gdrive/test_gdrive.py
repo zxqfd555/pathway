@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -10,13 +11,24 @@ import pathway as pw
 from pathway.io.gdrive import _ListObjectsStrategy
 
 TEST_FILE_SIZE = 1550383
-FOLDER_WITH_ONE_FILE_ID = "1XisWrSjKMCx2jfUW8OSgt6L8veq8c4Mh"
-FOLDER_WITH_SYMLINK_ID = "1wS3IdC1oNLxeTV5ZOqGEmz8z15kRmsBt"
-FOLDER_WITH_2047_FOLDERS = "1MI1qu49ZjOsmJC_CPlKmXur--fevOLnN"
-FOLDER_WITH_128_FOLDERS = "1oOfVCMjJrmKvxlun8_BqkdXJIwK_pMY5"
+BACKLOT_URL = os.environ.get("GDRIVE_BACKLOT_URL")
 
-# https://drive.google.com/drive/u/0/folders/19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj
-FOLDER_WITH_TYPES = "19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj"
+if BACKLOT_URL:
+    with open("/drive-ids/map.json") as f:
+        ids = json.load(f)["documents"]["google_drive"]
+    FOLDER_WITH_ONE_FILE_ID = ids["single"]["id"]
+    FOLDER_WITH_SYMLINK_ID = ids["shortcuts"]["id"]
+    FOLDER_WITH_2047_FOLDERS = ids["tree2047"]["id"]
+    FOLDER_WITH_128_FOLDERS = ids["tree128"]["id"]
+    FOLDER_WITH_TYPES = ids["types"]["id"]
+else:
+    FOLDER_WITH_ONE_FILE_ID = "1XisWrSjKMCx2jfUW8OSgt6L8veq8c4Mh"
+    FOLDER_WITH_SYMLINK_ID = "1wS3IdC1oNLxeTV5ZOqGEmz8z15kRmsBt"
+    FOLDER_WITH_2047_FOLDERS = "1MI1qu49ZjOsmJC_CPlKmXur--fevOLnN"
+    FOLDER_WITH_128_FOLDERS = "1oOfVCMjJrmKvxlun8_BqkdXJIwK_pMY5"
+
+    # https://drive.google.com/drive/u/0/folders/19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj
+    FOLDER_WITH_TYPES = "19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj"
 
 
 @pytest.mark.parametrize(
@@ -26,12 +38,16 @@ FOLDER_WITH_TYPES = "19B2X3HxfCsCh2NQ8-uzrvkuKUV2gqzdj"
 @pytest.mark.parametrize("object_size_limit", [None, 100, 2000000])
 @pytest.mark.parametrize("with_metadata", [False, True])
 def test_single_file_read_with_constraints(
-    list_objects_strategy, object_size_limit, with_metadata, tmp_path, credentials_dir
+    list_objects_strategy,
+    object_size_limit,
+    with_metadata,
+    tmp_path,
+    drive_credentials_dir,
 ):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_ONE_FILE_ID,
         mode="static",
-        service_user_credentials_file=credentials_dir / "credentials.json",
+        service_user_credentials_file=drive_credentials_dir / "credentials.json",
         object_size_limit=object_size_limit,
         with_metadata=with_metadata,
         _list_objects_strategy=list_objects_strategy,
@@ -63,12 +79,16 @@ def test_single_file_read_with_constraints(
 @pytest.mark.parametrize("object_size_limit", [None, 100, 2000000])
 @pytest.mark.parametrize("with_metadata", [True, False])
 def test_gdrive_symlink(
-    list_objects_strategy, object_size_limit, with_metadata, tmp_path, credentials_dir
+    list_objects_strategy,
+    object_size_limit,
+    with_metadata,
+    tmp_path,
+    drive_credentials_dir,
 ):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_SYMLINK_ID,
         mode="static",
-        service_user_credentials_file=credentials_dir / "credentials.json",
+        service_user_credentials_file=drive_credentials_dir / "credentials.json",
         object_size_limit=object_size_limit,
         with_metadata=with_metadata,
         _list_objects_strategy=list_objects_strategy,
@@ -112,7 +132,7 @@ def test_name_pattern_single_filter(
     with_metadata,
     name_pattern,
     tmp_path,
-    credentials_dir,
+    drive_credentials_dir,
 ):
     object_size_limit = None
 
@@ -125,7 +145,7 @@ def test_name_pattern_single_filter(
         FOLDER_WITH_TYPES,
         mode="static",
         format=format,
-        service_user_credentials_file=credentials_dir / "credentials.json",
+        service_user_credentials_file=drive_credentials_dir / "credentials.json",
         object_size_limit=object_size_limit,
         with_metadata=with_metadata,
         file_name_pattern=name_pattern,
@@ -173,12 +193,12 @@ def test_name_pattern_single_filter(
 
 @pytest.mark.parametrize("download_threads", [1, 4])
 def test_multiple_files_with_configured_download_threads(
-    download_threads, tmp_path, credentials_dir
+    download_threads, tmp_path, drive_credentials_dir
 ):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_TYPES,
         mode="static",
-        service_user_credentials_file=credentials_dir / "credentials.json",
+        service_user_credentials_file=drive_credentials_dir / "credentials.json",
         with_metadata=True,
         download_threads=download_threads,
         max_backlog_size=1,
@@ -197,7 +217,7 @@ def test_multiple_files_with_configured_download_threads(
 
 @pytest.mark.parametrize("request_kind", ["metadata", "listing", "download"])
 def test_static_read_recovers_after_connection_timeout(
-    request_kind, monkeypatch, credentials_dir, tmp_path
+    request_kind, monkeypatch, drive_credentials_dir, tmp_path
 ):
     original_request = Http.request
     injected = False
@@ -224,16 +244,16 @@ def test_static_read_recovers_after_connection_timeout(
         with_metadata=False,
         name_pattern=["*.txt", "*.pdf", "*.xlsx", "non_existent.txt"],
         tmp_path=tmp_path,
-        credentials_dir=credentials_dir,
+        drive_credentials_dir=drive_credentials_dir,
     )
     assert injected
 
 
-def test_gdrive_tree_traversal(credentials_dir, tmp_path):
+def test_gdrive_tree_traversal(drive_credentials_dir, tmp_path):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_128_FOLDERS,
         mode="static",
-        service_user_credentials_file=credentials_dir / "credentials.json",
+        service_user_credentials_file=drive_credentials_dir / "credentials.json",
         format="only_metadata",
     )
     pw.io.jsonlines.write(files_table, tmp_path / "output.jsonl")
@@ -245,7 +265,7 @@ def test_gdrive_tree_traversal(credentials_dir, tmp_path):
     assert rows_count == 129  # 128 files + python script that created them
 
     credentials = ServiceCredentials.from_service_account_file(
-        credentials_dir / "credentials.json"
+        drive_credentials_dir / "credentials.json"
     )
     client = pw.io.gdrive._GDriveClient(
         root=FOLDER_WITH_128_FOLDERS,
@@ -254,11 +274,11 @@ def test_gdrive_tree_traversal(credentials_dir, tmp_path):
     assert len(client._traverse_objects_with_limit()) == 129
 
 
-def test_gdrive_full_scan(credentials_dir, tmp_path):
+def test_gdrive_full_scan(drive_credentials_dir, tmp_path):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_2047_FOLDERS,
         mode="static",
-        service_user_credentials_file=credentials_dir / "credentials.json",
+        service_user_credentials_file=drive_credentials_dir / "credentials.json",
         format="only_metadata",
     )
     pw.io.jsonlines.write(files_table, tmp_path / "output.jsonl")
@@ -270,7 +290,7 @@ def test_gdrive_full_scan(credentials_dir, tmp_path):
     assert rows_count == 2048  # 2047 files + python script that created them
 
     credentials = ServiceCredentials.from_service_account_file(
-        credentials_dir / "credentials.json"
+        drive_credentials_dir / "credentials.json"
     )
     client = pw.io.gdrive._GDriveClient(
         root=FOLDER_WITH_2047_FOLDERS,

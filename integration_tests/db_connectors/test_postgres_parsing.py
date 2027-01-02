@@ -1,3 +1,4 @@
+import multiprocessing
 from typing import Any, get_args
 
 import numpy as np
@@ -13,7 +14,7 @@ from utils import (
 import pathway as pw
 from pathway.internals import api
 from pathway.internals.parse_graph import G
-from pathway.tests.utils import ExceptionAwareThread, run, wait_result_with_checker
+from pathway.tests.utils import run, terminate_process, wait_result_with_checker
 
 pytestmark = pytest.mark.xdist_group("postgres")
 
@@ -95,81 +96,95 @@ def _create_table(ItemType: type, input_rows: list[Any]) -> pw.Table:
     return table
 
 
+def _stream_postgres(
+    ItemType: type, input_table_name, output_table_name, publication_name, checked
+):
+    class InputSchemaWithPkey(pw.Schema):
+        pkey: int = pw.column_definition(primary_key=True)
+        item: ItemType  # type: ignore
+
+    table = pw.io.postgres.read(
+        POSTGRES_SETTINGS,
+        input_table_name,
+        InputSchemaWithPkey,
+        mode="streaming",
+        is_append_only=True,
+        publication_name=publication_name,
+    )
+    pw.io.postgres.write(
+        table,
+        POSTGRES_SETTINGS,
+        output_table_name,
+        init_mode="create_if_not_exists",
+    )
+    observer, type_errors = _make_type_check_observer(ItemType)
+
+    class ReportTypes(pw.io.python.ConnectorObserver):
+        def on_change(self, key, row, time, is_addition):
+            observer.on_change(key, row, time, is_addition)
+            if is_addition:
+                checked.send(type_errors.copy())
+
+        def on_end(self):
+            pass
+
+    pw.io.python.write(table, ReportTypes())
+    run()
+
+
 def _test_postgres_streaming(
     postgres, ItemType: type, items: list[Any], create_table: Any = _create_table
 ):
     input_table_name = _test_postgres_static(postgres, ItemType, items, create_table)
     output_table_name = postgres.random_table_name()
-
-    class InputSchemaWithPkey(pw.Schema):
-        pkey: int = pw.column_definition(primary_key=True)
-        item: ItemType  # type: ignore
-
-    input_rows = []
-    for index, item in enumerate(items):
-        input_rows.append(
-            {
-                "pkey": len(items) + index,
-                "item": item,
-            }
+    input_rows = [
+        {"pkey": index, "item": item} for index, item in enumerate(items + items)
+    ]
+    # The static round trip has already started native threads. Build the
+    # streaming graph in a fresh interpreter and drive the inserts here.
+    ctx = multiprocessing.get_context("spawn")
+    checked, sender = ctx.Pipe(duplex=False)
+    with postgres.publication(input_table_name) as publication_name, checked, sender:
+        reader = ctx.Process(
+            target=_stream_postgres,
+            args=(
+                ItemType,
+                input_table_name,
+                output_table_name,
+                publication_name,
+                sender,
+            ),
         )
+        reader.start()
+        sender.close()
+        try:
+            for row in input_rows[len(items) :]:
+                # Wait for the snapshot, then for each preceding CDC change.
+                wait_result_with_checker(
+                    PostgresRowCountChecker(postgres, output_table_name, row["pkey"]),
+                    30,
+                    target=None,
+                )
+                G.clear()
+                table = create_table(ItemType, [row])
+                pw.io.postgres.write(table, POSTGRES_SETTINGS, input_table_name)
+                run()
 
-    def streaming_target():
-        for index, row in enumerate(input_rows):
             wait_result_with_checker(
-                PostgresRowCountChecker(
-                    postgres, output_table_name, index + len(input_rows)
-                ),
-                30,
+                PostgresRowCountChecker(postgres, output_table_name, len(input_rows)),
+                60,
                 target=None,
             )
-
-            G.clear()
-            table = create_table(ItemType, [row])
-            pw.io.postgres.write(table, POSTGRES_SETTINGS, input_table_name)
-            run()
-
-    streaming_thread = ExceptionAwareThread(target=streaming_target, daemon=True)
-    streaming_thread.start()
-
-    with postgres.publication(input_table_name) as publication_name:
-        table = pw.io.postgres.read(
-            POSTGRES_SETTINGS,
-            input_table_name,
-            InputSchemaWithPkey,
-            mode="streaming",
-            is_append_only=True,
-            publication_name=publication_name,
-        )
-        pw.io.postgres.write(
-            table,
-            POSTGRES_SETTINGS,
-            output_table_name,
-            init_mode="create_if_not_exists",
-        )
-        observer, type_errors = _make_type_check_observer(ItemType)
-        pw.io.python.write(table, observer)
-        wait_result_with_checker(
-            PostgresRowCountChecker(postgres, output_table_name, 2 * len(items)), 60
-        )
-        streaming_thread.join()
-
-        assert not type_errors, "\n".join(type_errors)
-
-        output_rows = postgres.get_table_contents(
-            output_table_name, InputSchemaWithPkey.column_names()
-        )
-
-        # add the initial snapshot items for comparison
-        for index, item in enumerate(items):
-            input_rows.append(
-                {
-                    "pkey": index,
-                    "item": item,
-                }
+            for _ in input_rows:
+                assert checked.poll(30), "missing type check from the streaming reader"
+                type_errors = checked.recv()
+                assert not type_errors, "\n".join(type_errors)
+            output_rows = postgres.get_table_contents(
+                output_table_name, ["pkey", "item"]
             )
-        input_rows.sort(key=lambda i: i["pkey"])
-        _compare_input_and_output(ItemType, input_rows, output_rows)
+            _compare_input_and_output(ItemType, input_rows, output_rows)
+        finally:
+            terminate_process(reader)
 
 
 def _test_postgres_static(

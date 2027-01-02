@@ -1,0 +1,263 @@
+x-tests: &tests
+  build: &build
+    context: ../../../dist
+    dockerfile: ../.github/ci/common-nightly/Dockerfile
+    target: core
+  volumes:
+    - &test-source ../../../integration_tests:/tests/integration_tests:ro
+    - &test-results ../../../test-results:/test-results
+  entrypoint: >-
+    python -m pytest -v -ra --dist worksteal -n 2 --timeout=900 --integration-light
+
+networks:
+  local:
+    internal: true
+
+volumes:
+  drive-ids:
+  azurite-cert:
+
+services:
+  common:
+    <<: *tests
+    build:
+      <<: *build
+      target: common
+    # Include the slow persistence matrix and the external CLI test.
+    entrypoint: python -m pytest -v -ra --dist worksteal -n 4 --timeout=900
+    environment:
+      - PATHWAY_LICENSE_KEY
+      - GITHUB_PERSONAL_ACCESS_TOKEN
+    command: --junitxml=/test-results/common.xml integration_tests/common
+
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: server /data
+    networks: [local]
+    environment:
+      MINIO_ROOT_USER: &minio-user localtest
+      MINIO_ROOT_PASSWORD: &minio-password localonlytest
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  s3:
+    <<: *tests
+    networks: [local]
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      # Both connectors use disposable buckets on this job's MinIO instance.
+      AWS_ENDPOINT_URL_S3: &minio-url http://minio:9000
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_S3_ACCESS_KEY: *minio-user
+      AWS_S3_SECRET_ACCESS_KEY: *minio-password
+      MINIO_S3_ENDPOINT_URL: *minio-url
+      MINIO_S3_ACCESS_KEY: *minio-user
+      MINIO_S3_SECRET_ACCESS_KEY: *minio-password
+    command: --junitxml=/test-results/s3.xml integration_tests/s3
+
+  azurite:
+    build:
+      <<: *build
+      target: azurite
+    # The Azure persistence backend addresses the account by its HTTPS hostname.
+    networks:
+      local:
+        aliases: [pwwordcount.blob.core.windows.net]
+    volumes:
+      - azurite-cert:/cert
+    environment:
+      AZURITE_ACCOUNTS: "pwwordcount:bG9jYWxvbmx5dGVzdA=="
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+          -subj /CN=pwwordcount.blob.core.windows.net \
+          -addext subjectAltName=DNS:pwwordcount.blob.core.windows.net \
+          -addext basicConstraints=critical,CA:FALSE \
+          -keyout /tmp/key.pem -out /cert/azurite.crt
+        exec azurite-blob --blobHost 0.0.0.0 --blobPort 443 --silent --disableTelemetry \
+          --cert /cert/azurite.crt --key /tmp/key.pem --skipApiVersionCheck
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  wordcount:
+    <<: *tests
+    build:
+      <<: *build
+      target: wordcount
+    networks: [local, default]
+    depends_on:
+      minio:
+        condition: service_healthy
+      azurite:
+        condition: service_healthy
+    volumes:
+      - *test-source
+      - *test-results
+      - azurite-cert:/usr/local/share/ca-certificates:ro
+      - ./wordcount.py:/tests/wordcount.py:ro
+    environment:
+      WORDCOUNT_DAY: ${WORDCOUNT_DAY:-}
+      PATHWAY_LICENSE_KEY: ${PATHWAY_LICENSE_KEY:-}
+      AWS_ENDPOINT_URL_S3: *minio-url
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_S3_ACCESS_KEY: *minio-user
+      AWS_S3_SECRET_ACCESS_KEY: *minio-password
+      AZURE_BLOB_STORAGE_ACCOUNT: pwwordcount
+      AZURE_BLOB_STORAGE_PASSWORD: bG9jYWxvbmx5dGVzdA==
+      AZURE_BLOB_STORAGE_CONTAINER: wordcount
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        update-ca-certificates
+        exec python wordcount.py
+
+  backlot:
+    build: ./gdrive
+    networks: [local]
+    volumes:
+      - drive-ids:/drive-ids
+    command:
+      - sh
+      - -ec
+      - |
+        python /seed.py > /tmp/drive.jsonl
+        backlot import /tmp/drive.jsonl --id-map /drive-ids/map.json
+        exec backlot serve --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  gdrive: &drive-tests
+    <<: *tests
+    networks: [local]
+    depends_on:
+      backlot:
+        condition: service_healthy
+    environment:
+      GDRIVE_BACKLOT_URL: http://backlot:8000
+    volumes:
+      - *test-source
+      - *test-results
+      - drive-ids:/drive-ids:ro
+    command: --junitxml=/test-results/gdrive.xml integration_tests/gdrive
+
+  xpack:
+    <<: *tests
+    build:
+      <<: *build
+      target: xpack
+    environment:
+      - PATHWAY_LICENSE_KEY
+    command: >-
+      --junitxml=/test-results/xpack.xml
+      integration_tests/xpack/test_mcp_server.py integration_tests/xpack/test_splitters.py
+
+  xpack-models:
+    <<: *tests
+    build:
+      <<: *build
+      target: xpack-models
+    entrypoint: python -m pytest -v -ra --forked --timeout=900 --integration-light
+    command: >-
+      --junitxml=/test-results/xpack-models.xml
+      integration_tests/xpack/test_embedders.py integration_tests/xpack/test_llms.py
+      -k "sentence_transformer or hf_pipeline"
+
+  xpack-parsers:
+    <<: *drive-tests
+    build:
+      <<: *build
+      target: xpack-parsers
+    # Use Backlot for Drive and the public network for model downloads.
+    networks: [local, default]
+    entrypoint: python -m pytest -v -ra --timeout=1500 --integration-light
+    command: --junitxml=/test-results/xpack-parsers.xml integration_tests/xpack/test_parsers.py
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    networks: [local]
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    healthcheck:
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/6334"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  stdlib:
+    <<: *tests
+    networks: [local]
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    command: --junitxml=/test-results/stdlib.xml integration_tests/stdlib
+
+  airbyte:
+    <<: *tests
+    command: --junitxml=/test-results/airbyte.xml integration_tests/airbyte
+
+  monitoring:
+    <<: *tests
+    environment:
+      - PATHWAY_LICENSE_KEY
+    command: --junitxml=/test-results/monitoring.xml integration_tests/monitoring
+
+  postgres:
+    image: postgres:15
+    networks: [local]
+    environment:
+      POSTGRES_DB: catalog
+      POSTGRES_USER: iceberg
+      POSTGRES_PASSWORD: iceberg
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "iceberg", "-d", "catalog"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  catalog:
+    image: tabulario/iceberg-rest@sha256:3b7d31bdfec626b68e97531c9778a1b9119659e456fe28545a49f6aa6a9ce472
+    networks: [local]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # A JDBC metastore supports parallel commits from both pytest workers.
+      CATALOG_CATALOG__IMPL: org.apache.iceberg.jdbc.JdbcCatalog
+      CATALOG_URI: jdbc:postgresql://postgres:5432/catalog
+      CATALOG_JDBC_USER: iceberg
+      CATALOG_JDBC_PASSWORD: iceberg
+    healthcheck:
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/8181"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  iceberg:
+    <<: *tests
+    build:
+      <<: *build
+      target: iceberg
+    networks: [local, default]
+    depends_on:
+      catalog:
+        condition: service_healthy
+    environment:
+      - PATHWAY_LICENSE_KEY
+      - ICEBERG_CATALOG_URI=http://catalog:8181
+      - AWS_EC2_METADATA_DISABLED=true
+    command: --junitxml=/test-results/iceberg.xml integration_tests/iceberg

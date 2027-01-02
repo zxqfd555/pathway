@@ -17,10 +17,11 @@ from typing import Any, get_args, get_origin
 import numpy as np
 import pandas as pd
 import pytest
-from utils import SimpleObject
+from utils import EntryCountChecker, SimpleObject
 
 import pathway as pw
 from pathway.internals import api
+from pathway.tests.utils import run, wait_result_with_checker
 
 WAIT_TIMEOUT_SECONDS = 60
 
@@ -133,10 +134,6 @@ def _create_table(item_type: Any, input_rows: list[dict]) -> pw.Table:
 
 
 def _roundtrip(clickhouse, item_type: Any, items: list[Any]) -> None:
-    from utils import EntryCountChecker
-
-    from pathway.tests.utils import wait_result_with_checker
-
     base, _ = _split_optional(item_type)
     input_rows = [{"pkey": index, "item": item} for index, item in enumerate(items)]
 
@@ -151,7 +148,8 @@ def _roundtrip(clickhouse, item_type: Any, items: list[Any]) -> None:
         checker = EntryCountChecker(
             len(items), clickhouse, table_name=table_name, column_names=["pkey"]
         )
-        wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS)
+        run()
+        wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS, target=None)
         output_rows = clickhouse.get_table_contents(table_name, _select_columns(base))
         _compare(item_type, input_rows, output_rows)
 
@@ -390,10 +388,6 @@ def _write_single_row_list(clickhouse, item_type, value, read_columns):
     ``value``, waits for it, and returns the read-back row using ``read_columns``
     (SQL expressions). Used for list element types whose round-trip needs a
     per-element read-back transform."""
-    from utils import EntryCountChecker
-
-    from pathway.tests.utils import wait_result_with_checker
-
     seed = pw.debug.table_from_rows(
         type("S", (pw.Schema,), {"__annotations__": {"pkey": int}}), [(0,)]
     )
@@ -409,7 +403,8 @@ def _write_single_row_list(clickhouse, item_type, value, read_columns):
         checker = EntryCountChecker(
             1, clickhouse, table_name=table_name, column_names=["pkey"]
         )
-        wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS)
+        run()
+        wait_result_with_checker(checker, WAIT_TIMEOUT_SECONDS, target=None)
         return clickhouse.get_table_contents(table_name, read_columns)[0]
 
 

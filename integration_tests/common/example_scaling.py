@@ -1,6 +1,4 @@
 import argparse
-import json
-import logging
 import time
 
 import pathway as pw
@@ -16,41 +14,18 @@ class StreamerSubject(pw.io.python.ConnectorSubject):
 
     def run(self):
         while True:
-            second_started_at = time.time()
-            for index in range(self.rate):
-                event_time = time.time()
-                next_json = {
-                    "number": self.current_number,
-                }
-                self.current_number += 1
-
-                self.next_json(next_json)
-                if index > 0 or index == self.rate - 1:
-                    expected_duration = index * 1.0 / self.rate
-                    actual_duration = event_time - second_started_at
-                    if actual_duration > expected_duration + 0.1:
-                        logging.warning(
-                            "The streaming severely falls behind the target frequency"
-                        )
-                    elif actual_duration < expected_duration:
-                        time.sleep(expected_duration - actual_duration)
+            started = time.monotonic()
+            self.next_json({"number": self.current_number})
+            self.current_number += 1
+            time.sleep(max(0.0, 1 / self.rate - (time.monotonic() - started)))
 
 
 @pw.udf(deterministic=True)
-def is_prime(event_json) -> bool:
-    number = json.loads(event_json)["number"]
-    if number < 2:
-        return False
-
-    is_prime_flag = number % 2 != 0
-    i = 3
-    while i * i <= number and is_prime_flag:
-        if number % i == 0:
-            is_prime_flag = False
-            break
-        i += 2
-
-    return is_prime_flag
+def process_event(event_json: str) -> str:
+    # One worker can handle at most 200 rows/s. Sleeping releases the GIL
+    # so the producer can keep feeding it at the requested rate.
+    time.sleep(0.005)
+    return event_json
 
 
 if __name__ == "__main__":
@@ -59,8 +34,15 @@ if __name__ == "__main__":
     parser.add_argument("--persistent-storage-path", type=str, required=True)
     args = parser.parse_args()
 
-    table = pw.io.python.read(subject=StreamerSubject(rate=args.rate), format="raw")
-    table = table.select(prime=is_prime(pw.this.data))
+    # Bound the backlog so an overloaded worker still finishes batches and
+    # gets to evaluate its workload over the tracking window.
+    table = pw.io.python.read(
+        subject=StreamerSubject(rate=args.rate),
+        format="raw",
+        autocommit_duration_ms=50,
+        max_backlog_size=400,
+    )
+    table = table.select(data=process_event(pw.this.data))
     pw.io.null.write(table)
 
     pw.run(

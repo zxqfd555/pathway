@@ -13,7 +13,11 @@ from pathway.xpacks.llm.parsers import (
     UnstructuredParser,
 )
 
-FOLDER_WITH_ONE_FILE_ID = "1XisWrSjKMCx2jfUW8OSgt6L8veq8c4Mh"
+if os.environ.get("GDRIVE_BACKLOT_URL"):
+    with open("/drive-ids/map.json") as f:
+        FOLDER_WITH_ONE_FILE_ID = json.load(f)["documents"]["google_drive"]["pdf"]["id"]
+else:
+    FOLDER_WITH_ONE_FILE_ID = "1XisWrSjKMCx2jfUW8OSgt6L8veq8c4Mh"
 
 
 @pytest.mark.environment_changes
@@ -67,11 +71,11 @@ single_page_parsers = {
 
 @pytest.mark.flaky(reruns=5)
 @pytest.mark.parametrize("parser_name", single_page_parsers.keys())
-def test_parse_pdf_single_page(parser_name, tmp_path, credentials_dir):
+def test_parse_pdf_single_page(parser_name, tmp_path, drive_credentials_dir):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_ONE_FILE_ID,
         mode="static",
-        service_user_credentials_file=str(credentials_dir / "credentials.json"),
+        service_user_credentials_file=str(drive_credentials_dir / "credentials.json"),
         object_size_limit=None,
         with_metadata=True,
     )
@@ -103,11 +107,11 @@ parsers = {
 
 @pytest.mark.flaky(reruns=5)
 @pytest.mark.parametrize("parser_name", parsers.keys())
-def test_parse_pdf_multi_page_output(parser_name, tmp_path, credentials_dir):
+def test_parse_pdf_multi_page_output(parser_name, tmp_path, drive_credentials_dir):
     files_table = pw.io.gdrive.read(
         FOLDER_WITH_ONE_FILE_ID,
         mode="static",
-        service_user_credentials_file=str(credentials_dir / "credentials.json"),
+        service_user_credentials_file=str(drive_credentials_dir / "credentials.json"),
         object_size_limit=None,
         with_metadata=True,
     )

@@ -895,6 +895,13 @@ def run_all(**kwargs):
     pw.run_all(**kwargs)
 
 
+def _run_worker(
+    env: dict[str, str], target: Callable[..., None], *args: Any, **kwargs: Any
+) -> None:
+    os.environ.update(env)
+    target(*args, **kwargs)
+
+
 def wait_result_with_checker(
     checker: Callable[[], bool],
     timeout_sec: float,
@@ -902,6 +909,7 @@ def wait_result_with_checker(
     step: float = 0.1,
     double_check_interval: float | None = None,
     target: Callable[..., None] | None = run,
+    spawn: bool = False,
     processes: int = 1,
     first_port: int | None = None,
     args: Iterable[Any] = (),
@@ -910,36 +918,32 @@ def wait_result_with_checker(
     handles: list[multiprocessing.process.BaseProcess] = []
     try:
         if target is not None:
-            assert (
-                mp_fork is not None
-            ), "multiprocessing cannot use fork(), pw.run() will not work"
-
-            if processes != 1:
+            # Use a fresh interpreter for targets that can build their own graph.
+            # An already built graph can only be inherited via fork.
+            ctx = multiprocessing.get_context("spawn") if spawn else mp_fork
+            assert ctx is not None
+            if processes == 1:
+                p = ctx.Process(target=target, args=args, kwargs=kwargs)
+                p.start()
+                handles.append(p)
+            else:
                 assert first_port is not None
-                run_id = uuid.uuid4()
-                # Computed once in the parent and shared with every process, mirroring
-                # `pathway spawn`, so all processes agree on the start-up-batch timestamp.
-                start_timestamp_ms = str(int(time.time() * 1000))
-
-                def target_wrapped(process_id, *args, **kwargs):
-                    os.environ["PATHWAY_PROCESSES"] = str(processes)
-                    os.environ["PATHWAY_FIRST_PORT"] = str(first_port)
-                    os.environ["PATHWAY_PROCESS_ID"] = str(process_id)
-                    os.environ["PATHWAY_RUN_ID"] = str(run_id)
-                    os.environ["PATHWAY_START_TIMESTAMP_MS"] = start_timestamp_ms
-                    target(*args, **kwargs)
-
+                env = {
+                    "PATHWAY_PROCESSES": str(processes),
+                    "PATHWAY_FIRST_PORT": str(first_port),
+                    "PATHWAY_RUN_ID": str(uuid.uuid4()),
+                    # All workers must agree on the start-up-batch timestamp.
+                    "PATHWAY_START_TIMESTAMP_MS": str(int(time.time() * 1000)),
+                }
                 for process_id in range(processes):
-                    p = mp_fork.Process(
-                        target=target_wrapped, args=(process_id, *args), kwargs=kwargs
+                    worker_env = {**env, "PATHWAY_PROCESS_ID": str(process_id)}
+                    p = ctx.Process(
+                        target=_run_worker,
+                        args=(worker_env, target, *args),
+                        kwargs=kwargs,
                     )
                     p.start()
                     handles.append(p)
-            else:
-                target_wrapped = target
-                p = mp_fork.Process(target=target, args=args, kwargs=kwargs)
-                p.start()
-                handles.append(p)
 
         succeeded = False
         start_time = time.monotonic()

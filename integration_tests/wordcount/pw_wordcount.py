@@ -30,11 +30,14 @@ if __name__ == "__main__":
             persistence_mode=persistence_mode,
         )
     elif args.pstorage_type == "s3":
+        endpoint = os.environ.get("AWS_ENDPOINT_URL_S3")
         aws_s3_settings = pw.io.s3.AwsS3Settings(
             bucket_name="aws-integrationtest",
             access_key=os.environ["AWS_S3_ACCESS_KEY"],
             secret_access_key=os.environ["AWS_S3_SECRET_ACCESS_KEY"],
             region="eu-central-1",
+            endpoint=endpoint,
+            with_path_style=bool(endpoint),
         )
         pstorage_config = pw.persistence.Config(
             pw.persistence.Backend.s3(
