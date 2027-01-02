@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 import pathway as pw
+from pathway.tests.utils import terminate_process
 
 # 80 KB per row: kept in an arrangement, the 100k rows of the run would take
 # 8 GB and blow the bound below many times over, while the rows in flight at
@@ -84,7 +85,7 @@ def run(n: int) -> None:
 
 def test_big_columns_are_not_stored_if_not_needed():
     n = 100_000
-    p = multiprocessing.Process(
+    p = multiprocessing.get_context("spawn").Process(
         target=run,
         args=(n,),
     )
@@ -93,5 +94,4 @@ def test_big_columns_are_not_stored_if_not_needed():
         p.join(timeout=400)
         assert p.exitcode == 0
     finally:
-        p.terminate()
-        p.join()
+        terminate_process(p)

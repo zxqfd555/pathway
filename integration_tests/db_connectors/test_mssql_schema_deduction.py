@@ -4,14 +4,19 @@ SQL Server catalog."""
 
 import json
 import multiprocessing
+from pathlib import Path
 
 import pytest
 from utils import MSSQL_CONNECTION_STRING
 
 import pathway as pw
 from pathway.internals import dtype as dt
-from pathway.internals.parse_graph import G
-from pathway.tests.utils import FileLinesNumberChecker, run, wait_result_with_checker
+from pathway.tests.utils import (
+    FileLinesNumberChecker,
+    run,
+    terminate_process,
+    wait_result_with_checker,
+)
 
 pytestmark = pytest.mark.xdist_group("mssql")
 
@@ -98,6 +103,17 @@ def test_mssql_schema_deduction_follows_the_read_type_conversion(mssql, tmp_path
     assert row["moment"] == "2026-01-02T02:04:05.000000000+0000"
 
 
+def _stream_mssql(table_name: str, output_path: Path) -> None:
+    table = pw.io.mssql.read(
+        MSSQL_CONNECTION_STRING,
+        table_name,
+        mode="streaming",
+        autocommit_duration_ms=100,
+    )
+    pw.io.jsonlines.write(table, output_path)
+    pw.run(monitoring_level=pw.MonitoringLevel.NONE)
+
+
 def test_mssql_schema_deduction_streaming_reads_changes(mssql, tmp_path):
     table_name = mssql.random_table_name()
     mssql.execute_sql(
@@ -108,18 +124,9 @@ def test_mssql_schema_deduction_streaming_reads_changes(mssql, tmp_path):
     mssql.insert_row(table_name, {"id": 2, "value": "two"})
     output_path = tmp_path / "out.jsonl"
 
-    def worker():
-        G.clear()
-        table = pw.io.mssql.read(
-            MSSQL_CONNECTION_STRING,
-            table_name,
-            mode="streaming",
-            autocommit_duration_ms=100,
-        )
-        pw.io.jsonlines.write(table, output_path)
-        pw.run(monitoring_level=pw.MonitoringLevel.NONE)
-
-    process = multiprocessing.Process(target=worker, daemon=True)
+    process = multiprocessing.get_context("spawn").Process(
+        target=_stream_mssql, args=(table_name, output_path), daemon=True
+    )
     process.start()
     try:
         wait_result_with_checker(
@@ -131,11 +138,7 @@ def test_mssql_schema_deduction_streaming_reads_changes(mssql, tmp_path):
             FileLinesNumberChecker(output_path, 5), 60, target=None
         )
     finally:
-        process.terminate()
-        process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join()
+        terminate_process(process)
 
     state: dict = {}
     for row in read_rows(output_path):
